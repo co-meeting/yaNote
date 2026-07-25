@@ -2083,34 +2083,54 @@
           this.fileMenu.style.display = "none";
           this.fileMenu.setAttribute("aria-hidden", "true");
         }
-        alignSelectedNodes(mode) {
+        // 整列・等間隔の対象（ノード＋囲み矩形）を位置・サイズ・移動の共通インターフェースに包む
+        getAlignmentItems() {
           const nodes = this.getAlignmentNodes();
-          if (nodes.length < 2) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "整列は2ノード以上を選択してください");
+          const items = nodes.map(n => ({
+            x: n.x, y: n.y,
+            w: n.element.offsetWidth, h: n.element.offsetHeight,
+            setPos: (x, y) => n.setPosition(x, y)
+          }));
+          this.selectedEnclosures.forEach(r => items.push({
+            x: r.x, y: r.y, w: r.w, h: r.h,
+            setPos: (x, y) => r.setRect(x, y, r.w, r.h)
+          }));
+          return { items, nodeCount: nodes.length, enclosureCount: this.selectedEnclosures.length };
+        }
+        describeItemCount(nodeCount, enclosureCount) {
+          return [
+            nodeCount > 0 ? `${nodeCount}ノード` : null,
+            enclosureCount > 0 ? `${enclosureCount}矩形` : null
+          ].filter(Boolean).join("・");
+        }
+        alignSelectedNodes(mode) {
+          const { items, nodeCount, enclosureCount } = this.getAlignmentItems();
+          if (items.length < 2) {
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "整列は2件以上を選択してください");
             return;
           }
           if (mode === "left") {
-            const minX = Math.min(...nodes.map(n => n.x));
-            nodes.forEach(n => n.setPosition(minX, n.y));
+            const minX = Math.min(...items.map(it => it.x));
+            items.forEach(it => it.setPos(minX, it.y));
           } else if (mode === "right") {
-            const maxRight = Math.max(...nodes.map(n => n.x + n.element.offsetWidth));
-            nodes.forEach(n => n.setPosition(maxRight - n.element.offsetWidth, n.y));
+            const maxRight = Math.max(...items.map(it => it.x + it.w));
+            items.forEach(it => it.setPos(maxRight - it.w, it.y));
           } else if (mode === "top") {
-            const minY = Math.min(...nodes.map(n => n.y));
-            nodes.forEach(n => n.setPosition(n.x, minY));
+            const minY = Math.min(...items.map(it => it.y));
+            items.forEach(it => it.setPos(it.x, minY));
           } else if (mode === "bottom") {
-            const maxBottom = Math.max(...nodes.map(n => n.y + n.element.offsetHeight));
-            nodes.forEach(n => n.setPosition(n.x, maxBottom - n.element.offsetHeight));
+            const maxBottom = Math.max(...items.map(it => it.y + it.h));
+            items.forEach(it => it.setPos(it.x, maxBottom - it.h));
           } else if (mode === "center-x") {
-            const minX = Math.min(...nodes.map(n => n.x));
-            const maxRight = Math.max(...nodes.map(n => n.x + n.element.offsetWidth));
+            const minX = Math.min(...items.map(it => it.x));
+            const maxRight = Math.max(...items.map(it => it.x + it.w));
             const centerX = (minX + maxRight) / 2;
-            nodes.forEach(n => n.setPosition(centerX - n.element.offsetWidth / 2, n.y));
+            items.forEach(it => it.setPos(centerX - it.w / 2, it.y));
           } else if (mode === "center-y") {
-            const minY = Math.min(...nodes.map(n => n.y));
-            const maxBottom = Math.max(...nodes.map(n => n.y + n.element.offsetHeight));
+            const minY = Math.min(...items.map(it => it.y));
+            const maxBottom = Math.max(...items.map(it => it.y + it.h));
             const centerY = (minY + maxBottom) / 2;
-            nodes.forEach(n => n.setPosition(n.x, centerY - n.element.offsetHeight / 2));
+            items.forEach(it => it.setPos(it.x, centerY - it.h / 2));
           } else {
             return;
           }
@@ -2125,45 +2145,38 @@
             "center-x": "左右中央揃え",
             "center-y": "上下中央揃え"
           };
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${labels[mode]}（${nodes.length}ノード）`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${labels[mode]}（${this.describeItemCount(nodeCount, enclosureCount)}）`);
         }
         distributeSelectedNodes(axis) {
-          const nodes = this.getAlignmentNodes();
-          if (nodes.length < 3) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "等間隔は3ノード以上を選択してください");
+          const { items, nodeCount, enclosureCount } = this.getAlignmentItems();
+          if (items.length < 3) {
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "等間隔は3件以上を選択してください");
             return;
           }
-          const sorted = nodes.slice().sort((a, b) => {
-            if (axis === "horizontal") {
-              if (a.x !== b.x) return a.x - b.x;
-            } else {
-              if (a.y !== b.y) return a.y - b.y;
-            }
-            return a.id - b.id;
-          });
+          const sorted = items.slice().sort((a, b) => axis === "horizontal" ? a.x - b.x : a.y - b.y);
           if (axis === "horizontal") {
             const first = sorted[0];
             const last = sorted[sorted.length - 1];
-            const sumWidths = sorted.slice(0, -1).reduce((sum, n) => sum + n.element.offsetWidth, 0);
+            const sumWidths = sorted.slice(0, -1).reduce((sum, it) => sum + it.w, 0);
             const gap = (last.x - first.x - sumWidths) / (sorted.length - 1);
-            let prevEnd = first.x + first.element.offsetWidth;
+            let prevEnd = first.x + first.w;
             for (let i = 1; i < sorted.length - 1; i++) {
-              const node = sorted[i];
+              const item = sorted[i];
               const nextX = prevEnd + gap;
-              node.setPosition(nextX, node.y);
-              prevEnd = nextX + node.element.offsetWidth;
+              item.setPos(nextX, item.y);
+              prevEnd = nextX + item.w;
             }
           } else if (axis === "vertical") {
             const first = sorted[0];
             const last = sorted[sorted.length - 1];
-            const sumHeights = sorted.slice(0, -1).reduce((sum, n) => sum + n.element.offsetHeight, 0);
+            const sumHeights = sorted.slice(0, -1).reduce((sum, it) => sum + it.h, 0);
             const gap = (last.y - first.y - sumHeights) / (sorted.length - 1);
-            let prevEnd = first.y + first.element.offsetHeight;
+            let prevEnd = first.y + first.h;
             for (let i = 1; i < sorted.length - 1; i++) {
-              const node = sorted[i];
+              const item = sorted[i];
               const nextY = prevEnd + gap;
-              node.setPosition(node.x, nextY);
-              prevEnd = nextY + node.element.offsetHeight;
+              item.setPos(item.x, nextY);
+              prevEnd = nextY + item.h;
             }
           } else {
             return;
@@ -2171,15 +2184,16 @@
           this.updateAllConnections();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${axis === "horizontal" ? "横等間隔" : "縦等間隔"}（${nodes.length}ノード）`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${axis === "horizontal" ? "横等間隔" : "縦等間隔"}（${this.describeItemCount(nodeCount, enclosureCount)}）`);
         }
         copySelectionToClipboard(showFeedback = true) {
           if (this.editingNode) {
             this.finishEditingNode(this.editingNode);
           }
           const nodes = this.getAlignmentNodes();
-          if (nodes.length === 0) {
-            if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, "コピーするノードを選択してください");
+          const enclosures = this.selectedEnclosures.slice();
+          if (nodes.length === 0 && enclosures.length === 0) {
+            if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, "コピーする対象を選択してください");
             return false;
           }
           const nodeSet = new Set(nodes);
@@ -2199,29 +2213,40 @@
               lineType: c.lineType,
               dashType: c.dashType
             }));
+          const copiedEnclosures = enclosures.map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h }));
           this.clipboardSelection = {
             nodes: copiedNodes,
-            connections: copiedConnections
+            connections: copiedConnections,
+            enclosures: copiedEnclosures
           };
           this.clipboardPasteCount = 0;
-          if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, `コピー: ${copiedNodes.length}ノード`);
+          if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, `コピー: ${this.describeClipboardCount()}`);
           return true;
+        }
+        // クリップボード内容の件数表示（例: "3ノード・1矩形"）
+        describeClipboardCount() {
+          return this.describeItemCount(
+            this.clipboardSelection?.nodes?.length || 0,
+            this.clipboardSelection?.enclosures?.length || 0
+          );
         }
         cutSelectionToClipboard() {
           const copied = this.copySelectionToClipboard(false);
           if (!copied) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "カットするノードを選択してください");
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "カットする対象を選択してください");
             return false;
           }
-          const cutCount = this.clipboardSelection?.nodes?.length || 0;
+          const countLabel = this.describeClipboardCount();
           this.deleteSelection();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `カット: ${cutCount}ノード`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `カット: ${countLabel}`);
           return true;
         }
         pasteSelectionFromClipboard() {
-          if (!this.clipboardSelection || !this.clipboardSelection.nodes || this.clipboardSelection.nodes.length === 0) {
+          const clipNodes = this.clipboardSelection?.nodes || [];
+          const clipEnclosures = this.clipboardSelection?.enclosures || [];
+          if (clipNodes.length === 0 && clipEnclosures.length === 0) {
             if (this.alignBtn) Utils.showTooltip(this.alignBtn, "貼り付けるデータがありません");
             return;
           }
@@ -2232,14 +2257,14 @@
           const offset = 40 * this.clipboardPasteCount;
           const createdNodes = [];
           const nodeMap = new Map();
-          this.clipboardSelection.nodes.forEach(nd => {
+          clipNodes.forEach(nd => {
             const newNode = this.createNode(nd.text, nd.x + offset, nd.y + offset);
             newNode.setType(nd.nodeType || "standard");
             newNode.setBold(!!nd.boldText);
             createdNodes.push(newNode);
             nodeMap.set(nd.id, newNode);
           });
-          this.clipboardSelection.connections.forEach(cd => {
+          (this.clipboardSelection.connections || []).forEach(cd => {
             const fromNode = nodeMap.get(cd.fromId);
             const toNode = nodeMap.get(cd.toId);
             if (!fromNode || !toNode) return;
@@ -2247,16 +2272,26 @@
             if (cd.lineType) conn.setLineType(cd.lineType);
             if (cd.dashType) conn.setDashType(cd.dashType);
           });
+          const createdEnclosures = clipEnclosures.map(rd => {
+            const rect = new EnclosureRect(rd.x + offset, rd.y + offset, rd.w, rd.h, this);
+            this.enclosures.push(rect);
+            return rect;
+          });
           this.clearSelection();
           this.selectedNode = createdNodes[0] || null;
           createdNodes.forEach(n => {
             this.selectedNodes.push(n);
             n.element.classList.add("selected");
           });
+          createdEnclosures.forEach(r => {
+            this.selectedEnclosures.push(r);
+            r.element.classList.add("selected");
+            r.showHandles();
+          });
           this.updateAllConnections();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `貼り付け: ${createdNodes.length}ノード`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `貼り付け: ${this.describeClipboardCount()}`);
         }
         startNodeTouchMove(e, node) {
           if (!this.selectedNodes.includes(node)) {
@@ -2311,11 +2346,17 @@
               this.startEnclosureDraw(e);
               return;
             }
-            // 囲み矩形の枠線上なら選択・移動へ
+            // 囲み矩形の枠線上なら選択・移動へ。
+            // 選択済みの矩形なら選択を維持し、ノード・線を含むグループごと移動する
             const pos = this.eventToLogical(e);
             const hitEnclosure = this.enclosures.find(r => r.hitTestBorder(pos.x, pos.y));
             if (hitEnclosure) {
-              this.startEnclosureMove(e, hitEnclosure);
+              const totalSelected = this.selectedNodes.length + this.selectedConnections.length + this.selectedEnclosures.length;
+              if (this.selectedEnclosures.includes(hitEnclosure) && totalSelected > 1) {
+                this.startGroupMove(e);
+              } else {
+                this.startEnclosureMove(e, hitEnclosure);
+              }
               return;
             }
             this.clearSelection();
@@ -2353,9 +2394,15 @@
                 }
               });
               this.enclosures.forEach(r => {
-                // 囲み矩形は「完全に囲んだとき」だけ選択（交差判定だと内部での範囲選択に巻き込まれるため）
+                // 囲み矩形は選択枠が枠線帯（外周±マージン）に触れていれば選択（全体が選択枠内の場合も含む）。
+                // 選択枠が内周に完全に収まる場合＝矩形の内側だけでの範囲選択は巻き込まない
                 const rBox = r.element.getBoundingClientRect();
-                if (rBox.left >= selBox.left && rBox.right <= selBox.right && rBox.top >= selBox.top && rBox.bottom <= selBox.bottom) {
+                const m = ENCLOSURE_HIT_MARGIN * this.globalZoom;
+                const touchesOuter = !(rBox.right + m < selBox.left || rBox.left - m > selBox.right ||
+                  rBox.bottom + m < selBox.top || rBox.top - m > selBox.bottom);
+                const insideInner = selBox.left >= rBox.left + m && selBox.right <= rBox.right - m &&
+                  selBox.top >= rBox.top + m && selBox.bottom <= rBox.bottom - m;
+                if (touchesOuter && !insideInner) {
                   this.selectedEnclosures.push(r);
                   r.element.classList.add("selected");
                   r.showHandles();
@@ -3377,7 +3424,7 @@
             const selectedNodeSet = new Set();
             this.selectedNodes.forEach(n => selectedNodeSet.add(n));
             if (this.selectedNode) selectedNodeSet.add(this.selectedNode);
-            alignBtn.disabled = selectedNodeSet.size === 0;
+            alignBtn.disabled = selectedNodeSet.size + this.selectedEnclosures.length === 0;
             if (alignBtn.disabled) this.closeAlignMenu();
           }
         }
