@@ -846,7 +846,9 @@
             toPoint.x = endpoint.arrowX;
             toPoint.y = endpoint.arrowY;
           }
-          if ((this.lineType === "reverse-arrow" || this.lineType === "both-arrow") &&
+          // from 側のクリップは矢印があるときのみ。ただし囲み矩形はノードと違い線より背面（z-index）で
+          // 中心からの線が面に見えてしまうため、矢印の有無にかかわらず常に境界へクリップする
+          if ((this.lineType === "reverse-arrow" || this.lineType === "both-arrow" || this.fromNode instanceof EnclosureRect) &&
             this.fromNode && document.body.contains(this.fromNode.element)) {
             const startpoint = Utils.computeEndpoint(origFrom.x, origFrom.y, origTo.x, origTo.y, toLocalRect(this.fromNode.element.getBoundingClientRect()));
             fromPoint.x = startpoint.arrowX;
@@ -2915,22 +2917,25 @@
             document.removeEventListener("touchend", onTouchEnd, { capture: true });
             document.removeEventListener("touchcancel", onTouchEnd, { capture: true });
             this.svg.removeChild(tempLine);
+            // 始点が囲み矩形の枠線帯なら from 側を矩形に接続する（自由座標ではなく矩形起点の線になる）
+            const fromEnclosure = this.findEnclosureAtClient(initialTouch.clientX, initialTouch.clientY);
             const dropEl = document.elementFromPoint(t.clientX, t.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
-            const target = this.nodes.find(n => n.element === dropNodeEl) ||
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定（起点と同じ矩形は除く）
+            let target = this.nodes.find(n => n.element === dropNodeEl) ||
               this.findEnclosureAtClient(t.clientX, t.clientY);
+            if (target === fromEnclosure) target = null;
             if (target) {
-              const conn = this.createConnection(null, target);
+              const conn = this.createConnection(fromEnclosure, target);
               conn.setLineType(this.defaultLineType);
               conn.setDashType(this.defaultDashType);
-              conn.fromCoord = fromCoord;
+              if (!fromEnclosure) conn.fromCoord = fromCoord;
               conn.update();
             } else {
-              const conn = this.createConnection(null, null);
+              const conn = this.createConnection(fromEnclosure, null);
               conn.setLineType(this.defaultLineType);
               conn.setDashType(this.defaultDashType);
-              conn.fromCoord = fromCoord;
+              if (!fromEnclosure) conn.fromCoord = fromCoord;
               conn.toCoord = this.eventToLogical({ clientX: t.clientX, clientY: t.clientY });
               conn.update();
             }
@@ -2974,22 +2979,25 @@
             document.removeEventListener("mouseup", onUp);
             if (lineMode) {
               this.svg.removeChild(tempLine);
+              // 始点が囲み矩形の枠線帯なら from 側を矩形に接続する（自由座標ではなく矩形起点の線になる）
+              const fromEnclosure = this.findEnclosureAtClient(initClient.x, initClient.y);
               const dropEl = document.elementFromPoint(e.clientX, e.clientY);
               const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
-              const target = this.nodes.find(n => n.element === dropNodeEl) ||
+              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定（起点と同じ矩形は除く）
+              let target = this.nodes.find(n => n.element === dropNodeEl) ||
                 this.findEnclosureAtClient(e.clientX, e.clientY);
+              if (target === fromEnclosure) target = null;
               if (target) {
-                const conn = this.createConnection(null, target);
+                const conn = this.createConnection(fromEnclosure, target);
                 conn.setLineType(this.defaultLineType);
                 conn.setDashType(this.defaultDashType);
-                conn.fromCoord = fromCoord;
+                if (!fromEnclosure) conn.fromCoord = fromCoord;
                 conn.update();
               } else {
-                const conn = this.createConnection(null, null);
+                const conn = this.createConnection(fromEnclosure, null);
                 conn.setLineType(this.defaultLineType);
                 conn.setDashType(this.defaultDashType);
-                conn.fromCoord = fromCoord;
+                if (!fromEnclosure) conn.fromCoord = fromCoord;
                 conn.toCoord = this.eventToLogical(e);
                 conn.update();
               }
