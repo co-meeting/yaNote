@@ -28,7 +28,7 @@
       "use strict";
 
       /* ===== 1. 定数・グローバル設定 ===== */
-      const VERSION = "v1.7";
+      const VERSION = "v1.8";
       
       // バージョン更新検知と通知機能
       function checkForAppUpdates() {
