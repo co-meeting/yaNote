@@ -28,7 +28,7 @@
       "use strict";
 
       /* ===== 1. 定数・グローバル設定 ===== */
-      const VERSION = "v1.7";
+      const VERSION = "v1.8";
       
       // バージョン更新検知と通知機能
       function checkForAppUpdates() {
@@ -779,6 +779,8 @@
       NoteNode.nextId = 1;
 
       /* ===== 5. 接続線クラス ===== */
+      // fromNode/toNode には NoteNode のほか EnclosureRect も入る（どちらも .element を持つため
+      // 端点計算は共通）。端点が要素に紐づかない場合は fromCoord/toCoord（論理座標）を使う
       class Connection {
         constructor(fromNode, toNode, app) {
           this.app = app;
@@ -844,7 +846,9 @@
             toPoint.x = endpoint.arrowX;
             toPoint.y = endpoint.arrowY;
           }
-          if ((this.lineType === "reverse-arrow" || this.lineType === "both-arrow") &&
+          // from 側のクリップは矢印があるときのみ。ただし囲み矩形はノードと違い線より背面（z-index）で
+          // 中心からの線が面に見えてしまうため、矢印の有無にかかわらず常に境界へクリップする
+          if ((this.lineType === "reverse-arrow" || this.lineType === "both-arrow" || this.fromNode instanceof EnclosureRect) &&
             this.fromNode && document.body.contains(this.fromNode.element)) {
             const startpoint = Utils.computeEndpoint(origFrom.x, origFrom.y, origTo.x, origTo.y, toLocalRect(this.fromNode.element.getBoundingClientRect()));
             fromPoint.x = startpoint.arrowX;
@@ -974,9 +978,10 @@
       }
 
       /* ===== 囲み矩形クラス ===== */
-      // ノードを視覚的にかこうための角丸・薄背景の矩形。所属関係は持たない純粋な描画要素。
+      // ノードを視覚的にかこうための角丸・薄背景の矩形。所属関係は持たない描画要素だが、
+      // 接続線の端点（fromNode/toNode）にはなれる。
       // 本体は pointer-events:none（内部でのノード操作・矩形選択を阻害しない）ため、
-      // 選択・移動はキャンバス側のヒットテスト（枠線帯）で行う。
+      // 選択・移動・接続ドロップはキャンバス側のヒットテスト（枠線帯）で行う。
       class EnclosureRect {
         constructor(x, y, w, h, app, id) {
           this.app = app;
@@ -1002,6 +1007,8 @@
           this.element.style.width = w + "px";
           this.element.style.height = h + "px";
           this.updateHandles();
+          // この矩形に刺さっている接続線を追従させる（移動・リサイズ・整列すべてここを通る）
+          this.app.updateAllConnections();
         }
         // 論理座標 (lx, ly) が枠線帯（外周±ENCLOSURE_HIT_MARGIN）上にあるか
         hitTestBorder(lx, ly) {
@@ -1149,16 +1156,16 @@
           this.modal.style.display = 'none';
         }
 
-        generateUrl() {
+        async generateUrl() {
           const jsonUrl = this.jsonUrlInput.value.trim();
           if (!jsonUrl) {
-            alert('JSONファイルのURLを入力してください');
+            confirmModal.alert('JSONファイルのURLを入力してください');
             return;
           }
 
           // URLの形式を簡易チェック
           if (!jsonUrl.startsWith('http') || !jsonUrl.endsWith('.json')) {
-            const continueAnyway = confirm('入力されたURLが正しいJSONファイルのURLではない可能性があります。続行しますか？');
+            const continueAnyway = await confirmModal.confirm('入力されたURLが正しいJSONファイルのURLではない可能性があります。続行しますか？');
             if (!continueAnyway) return;
           }
 
@@ -1169,7 +1176,7 @@
             this.generateBtn.style.display = 'none';
             this.copyBtn.style.display = 'inline-block';
           } catch (error) {
-            alert('URL生成中にエラーが発生しました: ' + error.message);
+            confirmModal.alert('URL生成中にエラーが発生しました: ' + error.message);
           }
         }
 
@@ -1186,6 +1193,71 @@
           }
         }
       }
+
+      /* ===== 6. 確認モーダルクラス ===== */
+      // ネイティブの confirm() / alert() の代替。DOM上のモーダルなので
+      // 自動操作ツールから確認・操作でき、ブラウザによるダイアログ抑制の影響も受けない
+      class ConfirmModal {
+        constructor() {
+          this.modal = document.getElementById('confirmModal');
+          this.overlay = document.getElementById('confirmModalOverlay');
+          this.message = document.getElementById('confirmModalMessage');
+          this.okBtn = document.getElementById('confirmOkBtn');
+          this.cancelBtn = document.getElementById('confirmCancelBtn');
+          this.resolve = null;
+
+          this.okBtn.addEventListener('click', () => this.close(true));
+          this.cancelBtn.addEventListener('click', () => this.close(false));
+          this.overlay.addEventListener('click', () => this.close(false));
+          // 表示中のみ Enter / Escape を処理。キャプチャ段階で先取りし、
+          // キャンバス側のキーボードショートカットに渡さない
+          document.addEventListener('keydown', (e) => {
+            if (!this.resolve) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              this.close(true);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              this.close(false);
+            }
+          }, true);
+        }
+
+        // 確認ダイアログ。OK なら true、キャンセルなら false に解決される Promise を返す
+        confirm(message) {
+          return this.open(message, { showCancel: true });
+        }
+
+        // 通知ダイアログ（alert 相当）。OK ボタンのみ表示し、閉じられたら解決される
+        alert(message) {
+          return this.open(message, { showCancel: false }).then(() => undefined);
+        }
+
+        open(message, { showCancel }) {
+          // 表示中に再度呼ばれた場合は、前のダイアログをキャンセル扱いで閉じる
+          if (this.resolve) this.close(false);
+          this.message.textContent = message;
+          this.cancelBtn.style.display = showCancel ? 'inline-block' : 'none';
+          this.overlay.style.display = 'block';
+          this.modal.style.display = 'block';
+          this.okBtn.focus();
+          return new Promise(resolve => { this.resolve = resolve; });
+        }
+
+        close(result) {
+          this.overlay.style.display = 'none';
+          this.modal.style.display = 'none';
+          if (this.resolve) {
+            const resolve = this.resolve;
+            this.resolve = null;
+            resolve(result);
+          }
+        }
+      }
+      // アプリ本体（YaNoteApp）の初期化中からも使うため、ここで生成しておく
+      const confirmModal = new ConfirmModal();
 
       /* ===== 6. アプリ全体管理クラス ===== */
       class YaNoteApp {
@@ -1828,12 +1900,12 @@
           }
 
           // 「？」ボタンのイベントリスナー追加
-          document.getElementById("guideBtn").addEventListener("click", () => {
-            const shouldProceed = confirm("利用ガイドを表示しますか？\n現在の作業内容は失われます。");
+          document.getElementById("guideBtn").addEventListener("click", async () => {
+            const shouldProceed = await confirmModal.confirm("利用ガイドを表示しますか？\n現在の作業内容は失われます。");
             if (shouldProceed) {
               this.loadGuideFromIndexJson().then(success => {
                 if (!success) {
-                  alert("ガイドの読み込みに失敗しました。");
+                  confirmModal.alert("ガイドの読み込みに失敗しました。");
                 }
               });
             }
@@ -2083,34 +2155,54 @@
           this.fileMenu.style.display = "none";
           this.fileMenu.setAttribute("aria-hidden", "true");
         }
-        alignSelectedNodes(mode) {
+        // 整列・等間隔の対象（ノード＋囲み矩形）を位置・サイズ・移動の共通インターフェースに包む
+        getAlignmentItems() {
           const nodes = this.getAlignmentNodes();
-          if (nodes.length < 2) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "整列は2ノード以上を選択してください");
+          const items = nodes.map(n => ({
+            x: n.x, y: n.y,
+            w: n.element.offsetWidth, h: n.element.offsetHeight,
+            setPos: (x, y) => n.setPosition(x, y)
+          }));
+          this.selectedEnclosures.forEach(r => items.push({
+            x: r.x, y: r.y, w: r.w, h: r.h,
+            setPos: (x, y) => r.setRect(x, y, r.w, r.h)
+          }));
+          return { items, nodeCount: nodes.length, enclosureCount: this.selectedEnclosures.length };
+        }
+        describeItemCount(nodeCount, enclosureCount) {
+          return [
+            nodeCount > 0 ? `${nodeCount}ノード` : null,
+            enclosureCount > 0 ? `${enclosureCount}矩形` : null
+          ].filter(Boolean).join("・");
+        }
+        alignSelectedNodes(mode) {
+          const { items, nodeCount, enclosureCount } = this.getAlignmentItems();
+          if (items.length < 2) {
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "整列は2件以上を選択してください");
             return;
           }
           if (mode === "left") {
-            const minX = Math.min(...nodes.map(n => n.x));
-            nodes.forEach(n => n.setPosition(minX, n.y));
+            const minX = Math.min(...items.map(it => it.x));
+            items.forEach(it => it.setPos(minX, it.y));
           } else if (mode === "right") {
-            const maxRight = Math.max(...nodes.map(n => n.x + n.element.offsetWidth));
-            nodes.forEach(n => n.setPosition(maxRight - n.element.offsetWidth, n.y));
+            const maxRight = Math.max(...items.map(it => it.x + it.w));
+            items.forEach(it => it.setPos(maxRight - it.w, it.y));
           } else if (mode === "top") {
-            const minY = Math.min(...nodes.map(n => n.y));
-            nodes.forEach(n => n.setPosition(n.x, minY));
+            const minY = Math.min(...items.map(it => it.y));
+            items.forEach(it => it.setPos(it.x, minY));
           } else if (mode === "bottom") {
-            const maxBottom = Math.max(...nodes.map(n => n.y + n.element.offsetHeight));
-            nodes.forEach(n => n.setPosition(n.x, maxBottom - n.element.offsetHeight));
+            const maxBottom = Math.max(...items.map(it => it.y + it.h));
+            items.forEach(it => it.setPos(it.x, maxBottom - it.h));
           } else if (mode === "center-x") {
-            const minX = Math.min(...nodes.map(n => n.x));
-            const maxRight = Math.max(...nodes.map(n => n.x + n.element.offsetWidth));
+            const minX = Math.min(...items.map(it => it.x));
+            const maxRight = Math.max(...items.map(it => it.x + it.w));
             const centerX = (minX + maxRight) / 2;
-            nodes.forEach(n => n.setPosition(centerX - n.element.offsetWidth / 2, n.y));
+            items.forEach(it => it.setPos(centerX - it.w / 2, it.y));
           } else if (mode === "center-y") {
-            const minY = Math.min(...nodes.map(n => n.y));
-            const maxBottom = Math.max(...nodes.map(n => n.y + n.element.offsetHeight));
+            const minY = Math.min(...items.map(it => it.y));
+            const maxBottom = Math.max(...items.map(it => it.y + it.h));
             const centerY = (minY + maxBottom) / 2;
-            nodes.forEach(n => n.setPosition(n.x, centerY - n.element.offsetHeight / 2));
+            items.forEach(it => it.setPos(it.x, centerY - it.h / 2));
           } else {
             return;
           }
@@ -2125,45 +2217,38 @@
             "center-x": "左右中央揃え",
             "center-y": "上下中央揃え"
           };
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${labels[mode]}（${nodes.length}ノード）`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${labels[mode]}（${this.describeItemCount(nodeCount, enclosureCount)}）`);
         }
         distributeSelectedNodes(axis) {
-          const nodes = this.getAlignmentNodes();
-          if (nodes.length < 3) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "等間隔は3ノード以上を選択してください");
+          const { items, nodeCount, enclosureCount } = this.getAlignmentItems();
+          if (items.length < 3) {
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "等間隔は3件以上を選択してください");
             return;
           }
-          const sorted = nodes.slice().sort((a, b) => {
-            if (axis === "horizontal") {
-              if (a.x !== b.x) return a.x - b.x;
-            } else {
-              if (a.y !== b.y) return a.y - b.y;
-            }
-            return a.id - b.id;
-          });
+          const sorted = items.slice().sort((a, b) => axis === "horizontal" ? a.x - b.x : a.y - b.y);
           if (axis === "horizontal") {
             const first = sorted[0];
             const last = sorted[sorted.length - 1];
-            const sumWidths = sorted.slice(0, -1).reduce((sum, n) => sum + n.element.offsetWidth, 0);
+            const sumWidths = sorted.slice(0, -1).reduce((sum, it) => sum + it.w, 0);
             const gap = (last.x - first.x - sumWidths) / (sorted.length - 1);
-            let prevEnd = first.x + first.element.offsetWidth;
+            let prevEnd = first.x + first.w;
             for (let i = 1; i < sorted.length - 1; i++) {
-              const node = sorted[i];
+              const item = sorted[i];
               const nextX = prevEnd + gap;
-              node.setPosition(nextX, node.y);
-              prevEnd = nextX + node.element.offsetWidth;
+              item.setPos(nextX, item.y);
+              prevEnd = nextX + item.w;
             }
           } else if (axis === "vertical") {
             const first = sorted[0];
             const last = sorted[sorted.length - 1];
-            const sumHeights = sorted.slice(0, -1).reduce((sum, n) => sum + n.element.offsetHeight, 0);
+            const sumHeights = sorted.slice(0, -1).reduce((sum, it) => sum + it.h, 0);
             const gap = (last.y - first.y - sumHeights) / (sorted.length - 1);
-            let prevEnd = first.y + first.element.offsetHeight;
+            let prevEnd = first.y + first.h;
             for (let i = 1; i < sorted.length - 1; i++) {
-              const node = sorted[i];
+              const item = sorted[i];
               const nextY = prevEnd + gap;
-              node.setPosition(node.x, nextY);
-              prevEnd = nextY + node.element.offsetHeight;
+              item.setPos(item.x, nextY);
+              prevEnd = nextY + item.h;
             }
           } else {
             return;
@@ -2171,15 +2256,16 @@
           this.updateAllConnections();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${axis === "horizontal" ? "横等間隔" : "縦等間隔"}（${nodes.length}ノード）`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `${axis === "horizontal" ? "横等間隔" : "縦等間隔"}（${this.describeItemCount(nodeCount, enclosureCount)}）`);
         }
         copySelectionToClipboard(showFeedback = true) {
           if (this.editingNode) {
             this.finishEditingNode(this.editingNode);
           }
           const nodes = this.getAlignmentNodes();
-          if (nodes.length === 0) {
-            if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, "コピーするノードを選択してください");
+          const enclosures = this.selectedEnclosures.slice();
+          if (nodes.length === 0 && enclosures.length === 0) {
+            if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, "コピーする対象を選択してください");
             return false;
           }
           const nodeSet = new Set(nodes);
@@ -2191,37 +2277,53 @@
             nodeType: n.nodeType,
             boldText: n.boldText
           }));
+          // 両端がコピー範囲内（ノードまたは囲み矩形）の接続線だけを一緒にコピーする
+          const enclosureSet = new Set(enclosures);
+          const inCopySet = (end) => end && (nodeSet.has(end) || enclosureSet.has(end));
           const copiedConnections = this.connections
-            .filter(c => c.fromNode && c.toNode && nodeSet.has(c.fromNode) && nodeSet.has(c.toNode))
+            .filter(c => inCopySet(c.fromNode) && inCopySet(c.toNode))
             .map(c => ({
-              fromId: c.fromNode.id,
-              toId: c.toNode.id,
+              fromId: nodeSet.has(c.fromNode) ? c.fromNode.id : null,
+              toId: nodeSet.has(c.toNode) ? c.toNode.id : null,
+              fromEnclosureId: enclosureSet.has(c.fromNode) ? c.fromNode.id : null,
+              toEnclosureId: enclosureSet.has(c.toNode) ? c.toNode.id : null,
               lineType: c.lineType,
               dashType: c.dashType
             }));
+          const copiedEnclosures = enclosures.map(r => ({ id: r.id, x: r.x, y: r.y, w: r.w, h: r.h }));
           this.clipboardSelection = {
             nodes: copiedNodes,
-            connections: copiedConnections
+            connections: copiedConnections,
+            enclosures: copiedEnclosures
           };
           this.clipboardPasteCount = 0;
-          if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, `コピー: ${copiedNodes.length}ノード`);
+          if (showFeedback && this.alignBtn) Utils.showTooltip(this.alignBtn, `コピー: ${this.describeClipboardCount()}`);
           return true;
+        }
+        // クリップボード内容の件数表示（例: "3ノード・1矩形"）
+        describeClipboardCount() {
+          return this.describeItemCount(
+            this.clipboardSelection?.nodes?.length || 0,
+            this.clipboardSelection?.enclosures?.length || 0
+          );
         }
         cutSelectionToClipboard() {
           const copied = this.copySelectionToClipboard(false);
           if (!copied) {
-            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "カットするノードを選択してください");
+            if (this.alignBtn) Utils.showTooltip(this.alignBtn, "カットする対象を選択してください");
             return false;
           }
-          const cutCount = this.clipboardSelection?.nodes?.length || 0;
+          const countLabel = this.describeClipboardCount();
           this.deleteSelection();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `カット: ${cutCount}ノード`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `カット: ${countLabel}`);
           return true;
         }
         pasteSelectionFromClipboard() {
-          if (!this.clipboardSelection || !this.clipboardSelection.nodes || this.clipboardSelection.nodes.length === 0) {
+          const clipNodes = this.clipboardSelection?.nodes || [];
+          const clipEnclosures = this.clipboardSelection?.enclosures || [];
+          if (clipNodes.length === 0 && clipEnclosures.length === 0) {
             if (this.alignBtn) Utils.showTooltip(this.alignBtn, "貼り付けるデータがありません");
             return;
           }
@@ -2232,18 +2334,26 @@
           const offset = 40 * this.clipboardPasteCount;
           const createdNodes = [];
           const nodeMap = new Map();
-          this.clipboardSelection.nodes.forEach(nd => {
+          clipNodes.forEach(nd => {
             const newNode = this.createNode(nd.text, nd.x + offset, nd.y + offset);
             newNode.setType(nd.nodeType || "standard");
             newNode.setBold(!!nd.boldText);
             createdNodes.push(newNode);
             nodeMap.set(nd.id, newNode);
           });
-          this.clipboardSelection.connections.forEach(cd => {
-            const fromNode = nodeMap.get(cd.fromId);
-            const toNode = nodeMap.get(cd.toId);
-            if (!fromNode || !toNode) return;
-            const conn = this.createConnection(fromNode, toNode);
+          // 囲み矩形は接続線の端点になり得るため、接続線より先に生成する
+          const enclosureMap = new Map();
+          const createdEnclosures = clipEnclosures.map(rd => {
+            const rect = new EnclosureRect(rd.x + offset, rd.y + offset, rd.w, rd.h, this);
+            this.enclosures.push(rect);
+            if (rd.id !== undefined) enclosureMap.set(rd.id, rect);
+            return rect;
+          });
+          (this.clipboardSelection.connections || []).forEach(cd => {
+            const fromEnd = nodeMap.get(cd.fromId) || enclosureMap.get(cd.fromEnclosureId);
+            const toEnd = nodeMap.get(cd.toId) || enclosureMap.get(cd.toEnclosureId);
+            if (!fromEnd || !toEnd) return;
+            const conn = this.createConnection(fromEnd, toEnd);
             if (cd.lineType) conn.setLineType(cd.lineType);
             if (cd.dashType) conn.setDashType(cd.dashType);
           });
@@ -2253,10 +2363,15 @@
             this.selectedNodes.push(n);
             n.element.classList.add("selected");
           });
+          createdEnclosures.forEach(r => {
+            this.selectedEnclosures.push(r);
+            r.element.classList.add("selected");
+            r.showHandles();
+          });
           this.updateAllConnections();
           this.saveState();
           this.updateControlButtonsState();
-          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `貼り付け: ${createdNodes.length}ノード`);
+          if (this.alignBtn) Utils.showTooltip(this.alignBtn, `貼り付け: ${this.describeClipboardCount()}`);
         }
         startNodeTouchMove(e, node) {
           if (!this.selectedNodes.includes(node)) {
@@ -2311,11 +2426,17 @@
               this.startEnclosureDraw(e);
               return;
             }
-            // 囲み矩形の枠線上なら選択・移動へ
+            // 囲み矩形の枠線上なら選択・移動へ。
+            // 選択済みの矩形なら選択を維持し、ノード・線を含むグループごと移動する
             const pos = this.eventToLogical(e);
             const hitEnclosure = this.enclosures.find(r => r.hitTestBorder(pos.x, pos.y));
             if (hitEnclosure) {
-              this.startEnclosureMove(e, hitEnclosure);
+              const totalSelected = this.selectedNodes.length + this.selectedConnections.length + this.selectedEnclosures.length;
+              if (this.selectedEnclosures.includes(hitEnclosure) && totalSelected > 1) {
+                this.startGroupMove(e);
+              } else {
+                this.startEnclosureMove(e, hitEnclosure);
+              }
               return;
             }
             this.clearSelection();
@@ -2353,9 +2474,15 @@
                 }
               });
               this.enclosures.forEach(r => {
-                // 囲み矩形は「完全に囲んだとき」だけ選択（交差判定だと内部での範囲選択に巻き込まれるため）
+                // 囲み矩形は選択枠が枠線帯（外周±マージン）に触れていれば選択（全体が選択枠内の場合も含む）。
+                // 選択枠が内周に完全に収まる場合＝矩形の内側だけでの範囲選択は巻き込まない
                 const rBox = r.element.getBoundingClientRect();
-                if (rBox.left >= selBox.left && rBox.right <= selBox.right && rBox.top >= selBox.top && rBox.bottom <= selBox.bottom) {
+                const m = ENCLOSURE_HIT_MARGIN * this.globalZoom;
+                const touchesOuter = !(rBox.right + m < selBox.left || rBox.left - m > selBox.right ||
+                  rBox.bottom + m < selBox.top || rBox.top - m > selBox.bottom);
+                const insideInner = selBox.left >= rBox.left + m && selBox.right <= rBox.right - m &&
+                  selBox.top >= rBox.top + m && selBox.bottom <= rBox.bottom - m;
+                if (touchesOuter && !insideInner) {
                   this.selectedEnclosures.push(r);
                   r.element.classList.add("selected");
                   r.showHandles();
@@ -2467,6 +2594,15 @@
           r.element.classList.add("selected");
           r.showHandles();
           this.updateControlButtonsState();
+        }
+        // クライアント座標が枠線帯上にある囲み矩形を返す（接続線のドロップ判定用）。
+        // 本体は pointer-events:none のため elementFromPoint では拾えない。重なり時は後に描いたものを優先
+        findEnclosureAtClient(clientX, clientY) {
+          const pos = this.eventToLogical({ clientX, clientY });
+          for (let i = this.enclosures.length - 1; i >= 0; i--) {
+            if (this.enclosures[i].hitTestBorder(pos.x, pos.y)) return this.enclosures[i];
+          }
+          return null;
         }
         // ドラッグで新しい囲み矩形を描く（マウス）。タッチは startEnclosureDrawTouch
         startEnclosureDraw(e) {
@@ -2650,6 +2786,8 @@
             const dropEl = document.elementFromPoint(e.clientX, e.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
             let dropNode = this.nodes.find(n => n.element === dropNodeEl);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+            const dropEnclosure = dropNode ? null : this.findEnclosureAtClient(e.clientX, e.clientY);
             if (dropNode && dropNode !== node) {
               const conn = this.createConnection(node, dropNode);
               if (node.nodeType === "dotted") {
@@ -2661,6 +2799,16 @@
               }
               this.clearSelection();
               this.selectNode(dropNode);
+            } else if (dropEnclosure) {
+              const conn = this.createConnection(node, dropEnclosure);
+              if (node.nodeType === "dotted") {
+                conn.setLineType("no-arrow");
+                conn.setDashType("dashed");
+              } else {
+                conn.setLineType("standard");
+                conn.setDashType("solid");
+              }
+              this.selectEnclosure(dropEnclosure);
             } else {
               const pos = this.eventToLogical(e);
               const newNode = this.createNode("", pos.x, pos.y);
@@ -2721,6 +2869,8 @@
             const dropEl = document.elementFromPoint(t.clientX, t.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
             let dropNode = this.nodes.find(n => n.element === dropNodeEl);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+            const dropEnclosure = dropNode ? null : this.findEnclosureAtClient(t.clientX, t.clientY);
             if (dropNode && dropNode !== node) {
               const conn = this.createConnection(node, dropNode);
               if (node.nodeType === "dotted") {
@@ -2732,6 +2882,16 @@
               }
               this.clearSelection();
               this.selectNode(dropNode);
+            } else if (dropEnclosure) {
+              const conn = this.createConnection(node, dropEnclosure);
+              if (node.nodeType === "dotted") {
+                conn.setLineType("no-arrow");
+                conn.setDashType("dashed");
+              } else {
+                conn.setLineType("standard");
+                conn.setDashType("solid");
+              }
+              this.selectEnclosure(dropEnclosure);
             } else {
               const pos = this.eventToLogical({ clientX: t.clientX, clientY: t.clientY });
               const newNode = this.createNode("", pos.x, pos.y);
@@ -2822,20 +2982,25 @@
             document.removeEventListener("touchend", onTouchEnd, { capture: true });
             document.removeEventListener("touchcancel", onTouchEnd, { capture: true });
             this.svg.removeChild(tempLine);
+            // 始点が囲み矩形の枠線帯なら from 側を矩形に接続する（自由座標ではなく矩形起点の線になる）
+            const fromEnclosure = this.findEnclosureAtClient(initialTouch.clientX, initialTouch.clientY);
             const dropEl = document.elementFromPoint(t.clientX, t.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-            if (dropNodeEl) {
-              const target = this.nodes.find(n => n.element === dropNodeEl);
-              const conn = this.createConnection(null, target);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定（起点と同じ矩形は除く）
+            let target = this.nodes.find(n => n.element === dropNodeEl) ||
+              this.findEnclosureAtClient(t.clientX, t.clientY);
+            if (target === fromEnclosure) target = null;
+            if (target) {
+              const conn = this.createConnection(fromEnclosure, target);
               conn.setLineType(this.defaultLineType);
               conn.setDashType(this.defaultDashType);
-              conn.fromCoord = fromCoord;
+              if (!fromEnclosure) conn.fromCoord = fromCoord;
               conn.update();
             } else {
-              const conn = this.createConnection(null, null);
+              const conn = this.createConnection(fromEnclosure, null);
               conn.setLineType(this.defaultLineType);
               conn.setDashType(this.defaultDashType);
-              conn.fromCoord = fromCoord;
+              if (!fromEnclosure) conn.fromCoord = fromCoord;
               conn.toCoord = this.eventToLogical({ clientX: t.clientX, clientY: t.clientY });
               conn.update();
             }
@@ -2879,20 +3044,25 @@
             document.removeEventListener("mouseup", onUp);
             if (lineMode) {
               this.svg.removeChild(tempLine);
+              // 始点が囲み矩形の枠線帯なら from 側を矩形に接続する（自由座標ではなく矩形起点の線になる）
+              const fromEnclosure = this.findEnclosureAtClient(initClient.x, initClient.y);
               const dropEl = document.elementFromPoint(e.clientX, e.clientY);
               const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-              if (dropNodeEl) {
-                const target = this.nodes.find(n => n.element === dropNodeEl);
-                const conn = this.createConnection(null, target);
+              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定（起点と同じ矩形は除く）
+              let target = this.nodes.find(n => n.element === dropNodeEl) ||
+                this.findEnclosureAtClient(e.clientX, e.clientY);
+              if (target === fromEnclosure) target = null;
+              if (target) {
+                const conn = this.createConnection(fromEnclosure, target);
                 conn.setLineType(this.defaultLineType);
                 conn.setDashType(this.defaultDashType);
-                conn.fromCoord = fromCoord;
+                if (!fromEnclosure) conn.fromCoord = fromCoord;
                 conn.update();
               } else {
-                const conn = this.createConnection(null, null);
+                const conn = this.createConnection(fromEnclosure, null);
                 conn.setLineType(this.defaultLineType);
                 conn.setDashType(this.defaultDashType);
-                conn.fromCoord = fromCoord;
+                if (!fromEnclosure) conn.fromCoord = fromCoord;
                 conn.toCoord = this.eventToLogical(e);
                 conn.update();
               }
@@ -2945,10 +3115,12 @@
               const dropEl = document.elementFromPoint(e.clientX, e.clientY);
               handle.style.display = "";
               const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-              const dropNode = this.nodes.find(n => n.element === dropNodeEl);
-              if (dropNode) {
-                if (which === "from") { conn.fromNode = dropNode; conn.fromCoord = null; }
-                else { conn.toNode = dropNode; conn.toCoord = null; }
+              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+              const dropTarget = this.nodes.find(n => n.element === dropNodeEl) ||
+                this.findEnclosureAtClient(e.clientX, e.clientY);
+              if (dropTarget) {
+                if (which === "from") { conn.fromNode = dropTarget; conn.fromCoord = null; }
+                else { conn.toNode = dropTarget; conn.toCoord = null; }
               }
               conn.update();
               this.saveState();
@@ -2968,9 +3140,13 @@
               nodeType: n.nodeType,
               boldText: n.boldText
             })),
+            // fromNode/toNode には NoteNode のほか EnclosureRect も入る。
+            // ID空間が別のため fromId（ノード）と fromEnclosureId（囲み矩形）で区別して保存する
             connections: this.connections.map(c => ({
-              fromId: c.fromNode ? c.fromNode.id : null,
-              toId: c.toNode ? c.toNode.id : null,
+              fromId: c.fromNode instanceof NoteNode ? c.fromNode.id : null,
+              toId: c.toNode instanceof NoteNode ? c.toNode.id : null,
+              fromEnclosureId: c.fromNode instanceof EnclosureRect ? c.fromNode.id : null,
+              toEnclosureId: c.toNode instanceof EnclosureRect ? c.toNode.id : null,
               fromCoord: c.fromCoord,
               toCoord: c.toCoord,
               lineType: c.lineType,
@@ -3005,9 +3181,19 @@
             this.nodes.push(node);
             map[nd.id] = node;
           });
+          // 囲み矩形は接続線の端点になり得るため、接続線より先に復元する
+          // （v1.7以前のデータには存在しないため空配列フォールバック）
+          const enclosureMap = {};
+          (state.enclosures || []).forEach(rd => {
+            const rect = new EnclosureRect(rd.x, rd.y, rd.w, rd.h, this, rd.id);
+            this.enclosures.push(rect);
+            enclosureMap[rd.id] = rect;
+          });
           state.connections.forEach(cd => {
-            let from = cd.fromId in map ? map[cd.fromId] : null;
-            let to = cd.toId in map ? map[cd.toId] : null;
+            let from = cd.fromId in map ? map[cd.fromId] :
+              (cd.fromEnclosureId in enclosureMap ? enclosureMap[cd.fromEnclosureId] : null);
+            let to = cd.toId in map ? map[cd.toId] :
+              (cd.toEnclosureId in enclosureMap ? enclosureMap[cd.toEnclosureId] : null);
             const conn = new Connection(from, to, this);
             if (cd.lineType) conn.setLineType(cd.lineType);
             if (cd.dashType) conn.setDashType(cd.dashType);
@@ -3015,10 +3201,6 @@
             conn.toCoord = cd.toCoord;
             conn.update();
             this.connections.push(conn);
-          });
-          // 囲み矩形（v1.7以前のデータには存在しないため空配列フォールバック）
-          (state.enclosures || []).forEach(rd => {
-            this.enclosures.push(new EnclosureRect(rd.x, rd.y, rd.w, rd.h, this, rd.id));
           });
           if (state.defaultNodeType) this.defaultNodeType = state.defaultNodeType;
           if (state.defaultLineType) this.defaultLineType = state.defaultLineType;
@@ -3046,7 +3228,7 @@
               this.restoreState(obj.data);
               // ここで復元後の状態を undoStack に追加
               this.undoStack.push(this.captureState());
-            } catch (e) { alert("データ読み込みエラー: " + e.message); }
+            } catch (e) { confirmModal.alert("データ読み込みエラー: " + e.message); }
           }
         }
         async loadGuideFromIndexJson() {
@@ -3285,6 +3467,15 @@
 
         deleteSelection() {
           if (this.selectedEnclosures.length > 0) {
+            // ノード削除と同様、矩形に刺さっている接続線も一緒に削除する
+            this.connections = this.connections.filter(c => {
+              if (this.selectedEnclosures.includes(c.fromNode) || this.selectedEnclosures.includes(c.toNode)) {
+                c.hideHandles();
+                if (c.line.parentNode) c.line.parentNode.removeChild(c.line);
+                return false;
+              }
+              return true;
+            });
             this.selectedEnclosures.forEach(r => r.remove());
             this.enclosures = this.enclosures.filter(r => !this.selectedEnclosures.includes(r));
             this.selectedEnclosures = [];
@@ -3377,7 +3568,7 @@
             const selectedNodeSet = new Set();
             this.selectedNodes.forEach(n => selectedNodeSet.add(n));
             if (this.selectedNode) selectedNodeSet.add(this.selectedNode);
-            alignBtn.disabled = selectedNodeSet.size === 0;
+            alignBtn.disabled = selectedNodeSet.size + this.selectedEnclosures.length === 0;
             if (alignBtn.disabled) this.closeAlignMenu();
           }
         }
@@ -3441,14 +3632,14 @@
               }
             } catch (err) {
               console.error("インポートエラー:", err);
-              alert("インポートできませんでした: " + err.message);
+              confirmModal.alert("インポートできませんでした: " + err.message);
               window.history.replaceState({}, document.title, window.location.pathname);
               sessionStorage.removeItem('yaNote-jsonReloaded');
             }
           })
           .catch(error => {
             console.error("ファイル読み込みエラー:", error);
-            alert("ファイルを読み込めませんでした: " + error.message);
+            confirmModal.alert("ファイルを読み込めませんでした: " + error.message);
             window.history.replaceState({}, document.title, window.location.pathname);
             sessionStorage.removeItem('yaNote-jsonReloaded');
           });
@@ -3476,8 +3667,8 @@
         location.reload();
       }
 
-      document.getElementById("resetBtn").addEventListener("click", () => {
-        const shouldProceed = confirm("本当に新規作成しますか？\n現在の作業内容は失われます。");
+      document.getElementById("resetBtn").addEventListener("click", async () => {
+        const shouldProceed = await confirmModal.confirm("本当に新規作成しますか？\n現在の作業内容は失われます。");
         if (shouldProceed) {
           localStorage.removeItem("yaNoteData");
           // ガイドを表示せず、通常の新規状態にするためのフラグを設定
@@ -3507,7 +3698,7 @@
       document.getElementById("exportBtn").addEventListener("click", () => {
         try {
           downloadFile(app.exportState(), "application/json", `${exportBaseName(new Date())}.json`);
-        } catch (e) { alert("エクスポートエラー: " + e.message); }
+        } catch (e) { confirmModal.alert("エクスポートエラー: " + e.message); }
       });
       document.getElementById("aiExportBtn").addEventListener("click", () => {
         try {
@@ -3515,10 +3706,10 @@
           const pad = n => n.toString().padStart(2, "0");
           const dateLabel = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
           downloadFile(Utils.toAIMarkdown(app.captureState(), { date: dateLabel }), "text/markdown", `${exportBaseName(now)}.md`);
-        } catch (e) { alert("エクスポートエラー: " + e.message); }
+        } catch (e) { confirmModal.alert("エクスポートエラー: " + e.message); }
       });
-      document.getElementById("importBtn").addEventListener("click", () => {
-        const shouldProceed = confirm("本当に開きますか？\n現在の作業内容は失われます。");
+      document.getElementById("importBtn").addEventListener("click", async () => {
+        const shouldProceed = await confirmModal.confirm("本当に開きますか？\n現在の作業内容は失われます。");
         if (!shouldProceed) return;
         document.getElementById("importInput").click();
       });
@@ -3546,7 +3737,7 @@
             });
 
           } catch (err) {
-            alert("インポートエラー: " + err.message);
+            confirmModal.alert("インポートエラー: " + err.message);
           }
         };
         reader.readAsText(file);
