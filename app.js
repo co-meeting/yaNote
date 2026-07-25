@@ -779,6 +779,8 @@
       NoteNode.nextId = 1;
 
       /* ===== 5. 接続線クラス ===== */
+      // fromNode/toNode には NoteNode のほか EnclosureRect も入る（どちらも .element を持つため
+      // 端点計算は共通）。端点が要素に紐づかない場合は fromCoord/toCoord（論理座標）を使う
       class Connection {
         constructor(fromNode, toNode, app) {
           this.app = app;
@@ -974,9 +976,10 @@
       }
 
       /* ===== 囲み矩形クラス ===== */
-      // ノードを視覚的にかこうための角丸・薄背景の矩形。所属関係は持たない純粋な描画要素。
+      // ノードを視覚的にかこうための角丸・薄背景の矩形。所属関係は持たない描画要素だが、
+      // 接続線の端点（fromNode/toNode）にはなれる。
       // 本体は pointer-events:none（内部でのノード操作・矩形選択を阻害しない）ため、
-      // 選択・移動はキャンバス側のヒットテスト（枠線帯）で行う。
+      // 選択・移動・接続ドロップはキャンバス側のヒットテスト（枠線帯）で行う。
       class EnclosureRect {
         constructor(x, y, w, h, app, id) {
           this.app = app;
@@ -1002,6 +1005,8 @@
           this.element.style.width = w + "px";
           this.element.style.height = h + "px";
           this.updateHandles();
+          // この矩形に刺さっている接続線を追従させる（移動・リサイズ・整列すべてここを通る）
+          this.app.updateAllConnections();
         }
         // 論理座標 (lx, ly) が枠線帯（外周±ENCLOSURE_HIT_MARGIN）上にあるか
         hitTestBorder(lx, ly) {
@@ -2205,15 +2210,20 @@
             nodeType: n.nodeType,
             boldText: n.boldText
           }));
+          // 両端がコピー範囲内（ノードまたは囲み矩形）の接続線だけを一緒にコピーする
+          const enclosureSet = new Set(enclosures);
+          const inCopySet = (end) => end && (nodeSet.has(end) || enclosureSet.has(end));
           const copiedConnections = this.connections
-            .filter(c => c.fromNode && c.toNode && nodeSet.has(c.fromNode) && nodeSet.has(c.toNode))
+            .filter(c => inCopySet(c.fromNode) && inCopySet(c.toNode))
             .map(c => ({
-              fromId: c.fromNode.id,
-              toId: c.toNode.id,
+              fromId: nodeSet.has(c.fromNode) ? c.fromNode.id : null,
+              toId: nodeSet.has(c.toNode) ? c.toNode.id : null,
+              fromEnclosureId: enclosureSet.has(c.fromNode) ? c.fromNode.id : null,
+              toEnclosureId: enclosureSet.has(c.toNode) ? c.toNode.id : null,
               lineType: c.lineType,
               dashType: c.dashType
             }));
-          const copiedEnclosures = enclosures.map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h }));
+          const copiedEnclosures = enclosures.map(r => ({ id: r.id, x: r.x, y: r.y, w: r.w, h: r.h }));
           this.clipboardSelection = {
             nodes: copiedNodes,
             connections: copiedConnections,
@@ -2264,18 +2274,21 @@
             createdNodes.push(newNode);
             nodeMap.set(nd.id, newNode);
           });
-          (this.clipboardSelection.connections || []).forEach(cd => {
-            const fromNode = nodeMap.get(cd.fromId);
-            const toNode = nodeMap.get(cd.toId);
-            if (!fromNode || !toNode) return;
-            const conn = this.createConnection(fromNode, toNode);
-            if (cd.lineType) conn.setLineType(cd.lineType);
-            if (cd.dashType) conn.setDashType(cd.dashType);
-          });
+          // 囲み矩形は接続線の端点になり得るため、接続線より先に生成する
+          const enclosureMap = new Map();
           const createdEnclosures = clipEnclosures.map(rd => {
             const rect = new EnclosureRect(rd.x + offset, rd.y + offset, rd.w, rd.h, this);
             this.enclosures.push(rect);
+            if (rd.id !== undefined) enclosureMap.set(rd.id, rect);
             return rect;
+          });
+          (this.clipboardSelection.connections || []).forEach(cd => {
+            const fromEnd = nodeMap.get(cd.fromId) || enclosureMap.get(cd.fromEnclosureId);
+            const toEnd = nodeMap.get(cd.toId) || enclosureMap.get(cd.toEnclosureId);
+            if (!fromEnd || !toEnd) return;
+            const conn = this.createConnection(fromEnd, toEnd);
+            if (cd.lineType) conn.setLineType(cd.lineType);
+            if (cd.dashType) conn.setDashType(cd.dashType);
           });
           this.clearSelection();
           this.selectedNode = createdNodes[0] || null;
@@ -2515,6 +2528,15 @@
           r.showHandles();
           this.updateControlButtonsState();
         }
+        // クライアント座標が枠線帯上にある囲み矩形を返す（接続線のドロップ判定用）。
+        // 本体は pointer-events:none のため elementFromPoint では拾えない。重なり時は後に描いたものを優先
+        findEnclosureAtClient(clientX, clientY) {
+          const pos = this.eventToLogical({ clientX, clientY });
+          for (let i = this.enclosures.length - 1; i >= 0; i--) {
+            if (this.enclosures[i].hitTestBorder(pos.x, pos.y)) return this.enclosures[i];
+          }
+          return null;
+        }
         // ドラッグで新しい囲み矩形を描く（マウス）。タッチは startEnclosureDrawTouch
         startEnclosureDraw(e) {
           this.clearSelection();
@@ -2697,6 +2719,8 @@
             const dropEl = document.elementFromPoint(e.clientX, e.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
             let dropNode = this.nodes.find(n => n.element === dropNodeEl);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+            const dropEnclosure = dropNode ? null : this.findEnclosureAtClient(e.clientX, e.clientY);
             if (dropNode && dropNode !== node) {
               const conn = this.createConnection(node, dropNode);
               if (node.nodeType === "dotted") {
@@ -2708,6 +2732,16 @@
               }
               this.clearSelection();
               this.selectNode(dropNode);
+            } else if (dropEnclosure) {
+              const conn = this.createConnection(node, dropEnclosure);
+              if (node.nodeType === "dotted") {
+                conn.setLineType("no-arrow");
+                conn.setDashType("dashed");
+              } else {
+                conn.setLineType("standard");
+                conn.setDashType("solid");
+              }
+              this.selectEnclosure(dropEnclosure);
             } else {
               const pos = this.eventToLogical(e);
               const newNode = this.createNode("", pos.x, pos.y);
@@ -2768,6 +2802,8 @@
             const dropEl = document.elementFromPoint(t.clientX, t.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
             let dropNode = this.nodes.find(n => n.element === dropNodeEl);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+            const dropEnclosure = dropNode ? null : this.findEnclosureAtClient(t.clientX, t.clientY);
             if (dropNode && dropNode !== node) {
               const conn = this.createConnection(node, dropNode);
               if (node.nodeType === "dotted") {
@@ -2779,6 +2815,16 @@
               }
               this.clearSelection();
               this.selectNode(dropNode);
+            } else if (dropEnclosure) {
+              const conn = this.createConnection(node, dropEnclosure);
+              if (node.nodeType === "dotted") {
+                conn.setLineType("no-arrow");
+                conn.setDashType("dashed");
+              } else {
+                conn.setLineType("standard");
+                conn.setDashType("solid");
+              }
+              this.selectEnclosure(dropEnclosure);
             } else {
               const pos = this.eventToLogical({ clientX: t.clientX, clientY: t.clientY });
               const newNode = this.createNode("", pos.x, pos.y);
@@ -2871,8 +2917,10 @@
             this.svg.removeChild(tempLine);
             const dropEl = document.elementFromPoint(t.clientX, t.clientY);
             const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-            if (dropNodeEl) {
-              const target = this.nodes.find(n => n.element === dropNodeEl);
+            // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+            const target = this.nodes.find(n => n.element === dropNodeEl) ||
+              this.findEnclosureAtClient(t.clientX, t.clientY);
+            if (target) {
               const conn = this.createConnection(null, target);
               conn.setLineType(this.defaultLineType);
               conn.setDashType(this.defaultDashType);
@@ -2928,8 +2976,10 @@
               this.svg.removeChild(tempLine);
               const dropEl = document.elementFromPoint(e.clientX, e.clientY);
               const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-              if (dropNodeEl) {
-                const target = this.nodes.find(n => n.element === dropNodeEl);
+              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+              const target = this.nodes.find(n => n.element === dropNodeEl) ||
+                this.findEnclosureAtClient(e.clientX, e.clientY);
+              if (target) {
                 const conn = this.createConnection(null, target);
                 conn.setLineType(this.defaultLineType);
                 conn.setDashType(this.defaultDashType);
@@ -2992,10 +3042,12 @@
               const dropEl = document.elementFromPoint(e.clientX, e.clientY);
               handle.style.display = "";
               const dropNodeEl = dropEl ? dropEl.closest(".node") : null;
-              const dropNode = this.nodes.find(n => n.element === dropNodeEl);
-              if (dropNode) {
-                if (which === "from") { conn.fromNode = dropNode; conn.fromCoord = null; }
-                else { conn.toNode = dropNode; conn.toCoord = null; }
+              // ノード優先。当たらなければ囲み矩形の枠線帯を接続先として判定
+              const dropTarget = this.nodes.find(n => n.element === dropNodeEl) ||
+                this.findEnclosureAtClient(e.clientX, e.clientY);
+              if (dropTarget) {
+                if (which === "from") { conn.fromNode = dropTarget; conn.fromCoord = null; }
+                else { conn.toNode = dropTarget; conn.toCoord = null; }
               }
               conn.update();
               this.saveState();
@@ -3015,9 +3067,13 @@
               nodeType: n.nodeType,
               boldText: n.boldText
             })),
+            // fromNode/toNode には NoteNode のほか EnclosureRect も入る。
+            // ID空間が別のため fromId（ノード）と fromEnclosureId（囲み矩形）で区別して保存する
             connections: this.connections.map(c => ({
-              fromId: c.fromNode ? c.fromNode.id : null,
-              toId: c.toNode ? c.toNode.id : null,
+              fromId: c.fromNode instanceof NoteNode ? c.fromNode.id : null,
+              toId: c.toNode instanceof NoteNode ? c.toNode.id : null,
+              fromEnclosureId: c.fromNode instanceof EnclosureRect ? c.fromNode.id : null,
+              toEnclosureId: c.toNode instanceof EnclosureRect ? c.toNode.id : null,
               fromCoord: c.fromCoord,
               toCoord: c.toCoord,
               lineType: c.lineType,
@@ -3052,9 +3108,19 @@
             this.nodes.push(node);
             map[nd.id] = node;
           });
+          // 囲み矩形は接続線の端点になり得るため、接続線より先に復元する
+          // （v1.7以前のデータには存在しないため空配列フォールバック）
+          const enclosureMap = {};
+          (state.enclosures || []).forEach(rd => {
+            const rect = new EnclosureRect(rd.x, rd.y, rd.w, rd.h, this, rd.id);
+            this.enclosures.push(rect);
+            enclosureMap[rd.id] = rect;
+          });
           state.connections.forEach(cd => {
-            let from = cd.fromId in map ? map[cd.fromId] : null;
-            let to = cd.toId in map ? map[cd.toId] : null;
+            let from = cd.fromId in map ? map[cd.fromId] :
+              (cd.fromEnclosureId in enclosureMap ? enclosureMap[cd.fromEnclosureId] : null);
+            let to = cd.toId in map ? map[cd.toId] :
+              (cd.toEnclosureId in enclosureMap ? enclosureMap[cd.toEnclosureId] : null);
             const conn = new Connection(from, to, this);
             if (cd.lineType) conn.setLineType(cd.lineType);
             if (cd.dashType) conn.setDashType(cd.dashType);
@@ -3062,10 +3128,6 @@
             conn.toCoord = cd.toCoord;
             conn.update();
             this.connections.push(conn);
-          });
-          // 囲み矩形（v1.7以前のデータには存在しないため空配列フォールバック）
-          (state.enclosures || []).forEach(rd => {
-            this.enclosures.push(new EnclosureRect(rd.x, rd.y, rd.w, rd.h, this, rd.id));
           });
           if (state.defaultNodeType) this.defaultNodeType = state.defaultNodeType;
           if (state.defaultLineType) this.defaultLineType = state.defaultLineType;
@@ -3332,6 +3394,15 @@
 
         deleteSelection() {
           if (this.selectedEnclosures.length > 0) {
+            // ノード削除と同様、矩形に刺さっている接続線も一緒に削除する
+            this.connections = this.connections.filter(c => {
+              if (this.selectedEnclosures.includes(c.fromNode) || this.selectedEnclosures.includes(c.toNode)) {
+                c.hideHandles();
+                if (c.line.parentNode) c.line.parentNode.removeChild(c.line);
+                return false;
+              }
+              return true;
+            });
             this.selectedEnclosures.forEach(r => r.remove());
             this.enclosures = this.enclosures.filter(r => !this.selectedEnclosures.includes(r));
             this.selectedEnclosures = [];
