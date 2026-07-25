@@ -1156,16 +1156,16 @@
           this.modal.style.display = 'none';
         }
 
-        generateUrl() {
+        async generateUrl() {
           const jsonUrl = this.jsonUrlInput.value.trim();
           if (!jsonUrl) {
-            alert('JSONファイルのURLを入力してください');
+            confirmModal.alert('JSONファイルのURLを入力してください');
             return;
           }
 
           // URLの形式を簡易チェック
           if (!jsonUrl.startsWith('http') || !jsonUrl.endsWith('.json')) {
-            const continueAnyway = confirm('入力されたURLが正しいJSONファイルのURLではない可能性があります。続行しますか？');
+            const continueAnyway = await confirmModal.confirm('入力されたURLが正しいJSONファイルのURLではない可能性があります。続行しますか？');
             if (!continueAnyway) return;
           }
 
@@ -1176,7 +1176,7 @@
             this.generateBtn.style.display = 'none';
             this.copyBtn.style.display = 'inline-block';
           } catch (error) {
-            alert('URL生成中にエラーが発生しました: ' + error.message);
+            confirmModal.alert('URL生成中にエラーが発生しました: ' + error.message);
           }
         }
 
@@ -1193,6 +1193,71 @@
           }
         }
       }
+
+      /* ===== 6. 確認モーダルクラス ===== */
+      // ネイティブの confirm() / alert() の代替。DOM上のモーダルなので
+      // 自動操作ツールから確認・操作でき、ブラウザによるダイアログ抑制の影響も受けない
+      class ConfirmModal {
+        constructor() {
+          this.modal = document.getElementById('confirmModal');
+          this.overlay = document.getElementById('confirmModalOverlay');
+          this.message = document.getElementById('confirmModalMessage');
+          this.okBtn = document.getElementById('confirmOkBtn');
+          this.cancelBtn = document.getElementById('confirmCancelBtn');
+          this.resolve = null;
+
+          this.okBtn.addEventListener('click', () => this.close(true));
+          this.cancelBtn.addEventListener('click', () => this.close(false));
+          this.overlay.addEventListener('click', () => this.close(false));
+          // 表示中のみ Enter / Escape を処理。キャプチャ段階で先取りし、
+          // キャンバス側のキーボードショートカットに渡さない
+          document.addEventListener('keydown', (e) => {
+            if (!this.resolve) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              this.close(true);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              this.close(false);
+            }
+          }, true);
+        }
+
+        // 確認ダイアログ。OK なら true、キャンセルなら false に解決される Promise を返す
+        confirm(message) {
+          return this.open(message, { showCancel: true });
+        }
+
+        // 通知ダイアログ（alert 相当）。OK ボタンのみ表示し、閉じられたら解決される
+        alert(message) {
+          return this.open(message, { showCancel: false }).then(() => undefined);
+        }
+
+        open(message, { showCancel }) {
+          // 表示中に再度呼ばれた場合は、前のダイアログをキャンセル扱いで閉じる
+          if (this.resolve) this.close(false);
+          this.message.textContent = message;
+          this.cancelBtn.style.display = showCancel ? 'inline-block' : 'none';
+          this.overlay.style.display = 'block';
+          this.modal.style.display = 'block';
+          this.okBtn.focus();
+          return new Promise(resolve => { this.resolve = resolve; });
+        }
+
+        close(result) {
+          this.overlay.style.display = 'none';
+          this.modal.style.display = 'none';
+          if (this.resolve) {
+            const resolve = this.resolve;
+            this.resolve = null;
+            resolve(result);
+          }
+        }
+      }
+      // アプリ本体（YaNoteApp）の初期化中からも使うため、ここで生成しておく
+      const confirmModal = new ConfirmModal();
 
       /* ===== 6. アプリ全体管理クラス ===== */
       class YaNoteApp {
@@ -1835,12 +1900,12 @@
           }
 
           // 「？」ボタンのイベントリスナー追加
-          document.getElementById("guideBtn").addEventListener("click", () => {
-            const shouldProceed = confirm("利用ガイドを表示しますか？\n現在の作業内容は失われます。");
+          document.getElementById("guideBtn").addEventListener("click", async () => {
+            const shouldProceed = await confirmModal.confirm("利用ガイドを表示しますか？\n現在の作業内容は失われます。");
             if (shouldProceed) {
               this.loadGuideFromIndexJson().then(success => {
                 if (!success) {
-                  alert("ガイドの読み込みに失敗しました。");
+                  confirmModal.alert("ガイドの読み込みに失敗しました。");
                 }
               });
             }
@@ -3163,7 +3228,7 @@
               this.restoreState(obj.data);
               // ここで復元後の状態を undoStack に追加
               this.undoStack.push(this.captureState());
-            } catch (e) { alert("データ読み込みエラー: " + e.message); }
+            } catch (e) { confirmModal.alert("データ読み込みエラー: " + e.message); }
           }
         }
         async loadGuideFromIndexJson() {
@@ -3567,14 +3632,14 @@
               }
             } catch (err) {
               console.error("インポートエラー:", err);
-              alert("インポートできませんでした: " + err.message);
+              confirmModal.alert("インポートできませんでした: " + err.message);
               window.history.replaceState({}, document.title, window.location.pathname);
               sessionStorage.removeItem('yaNote-jsonReloaded');
             }
           })
           .catch(error => {
             console.error("ファイル読み込みエラー:", error);
-            alert("ファイルを読み込めませんでした: " + error.message);
+            confirmModal.alert("ファイルを読み込めませんでした: " + error.message);
             window.history.replaceState({}, document.title, window.location.pathname);
             sessionStorage.removeItem('yaNote-jsonReloaded');
           });
@@ -3602,8 +3667,8 @@
         location.reload();
       }
 
-      document.getElementById("resetBtn").addEventListener("click", () => {
-        const shouldProceed = confirm("本当に新規作成しますか？\n現在の作業内容は失われます。");
+      document.getElementById("resetBtn").addEventListener("click", async () => {
+        const shouldProceed = await confirmModal.confirm("本当に新規作成しますか？\n現在の作業内容は失われます。");
         if (shouldProceed) {
           localStorage.removeItem("yaNoteData");
           // ガイドを表示せず、通常の新規状態にするためのフラグを設定
@@ -3633,7 +3698,7 @@
       document.getElementById("exportBtn").addEventListener("click", () => {
         try {
           downloadFile(app.exportState(), "application/json", `${exportBaseName(new Date())}.json`);
-        } catch (e) { alert("エクスポートエラー: " + e.message); }
+        } catch (e) { confirmModal.alert("エクスポートエラー: " + e.message); }
       });
       document.getElementById("aiExportBtn").addEventListener("click", () => {
         try {
@@ -3641,10 +3706,10 @@
           const pad = n => n.toString().padStart(2, "0");
           const dateLabel = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
           downloadFile(Utils.toAIMarkdown(app.captureState(), { date: dateLabel }), "text/markdown", `${exportBaseName(now)}.md`);
-        } catch (e) { alert("エクスポートエラー: " + e.message); }
+        } catch (e) { confirmModal.alert("エクスポートエラー: " + e.message); }
       });
-      document.getElementById("importBtn").addEventListener("click", () => {
-        const shouldProceed = confirm("本当に開きますか？\n現在の作業内容は失われます。");
+      document.getElementById("importBtn").addEventListener("click", async () => {
+        const shouldProceed = await confirmModal.confirm("本当に開きますか？\n現在の作業内容は失われます。");
         if (!shouldProceed) return;
         document.getElementById("importInput").click();
       });
@@ -3672,7 +3737,7 @@
             });
 
           } catch (err) {
-            alert("インポートエラー: " + err.message);
+            confirmModal.alert("インポートエラー: " + err.message);
           }
         };
         reader.readAsText(file);

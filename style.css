@@ -369,7 +369,8 @@
     }
 
     /* ===== 共有モーダル ===== */
-    #shareModal {
+    #shareModal,
+    #confirmModal {
       position: fixed;
       top: 50%;
       left: 50%;
@@ -393,7 +394,8 @@
       color: #333;
     }
 
-    #shareModal p {
+    #shareModal p,
+    #confirmModal p {
       margin: 12px 0 8px;
       color: #555;
       line-height: 1.4;
@@ -432,14 +434,16 @@
       margin-bottom: 12px;
     }
 
-    #shareModal .modal-buttons {
+    #shareModal .modal-buttons,
+    #confirmModal .modal-buttons {
       display: flex;
       justify-content: flex-end;
       gap: 10px;
       margin-top: 16px;
     }
 
-    #shareModal .modal-buttons button {
+    #shareModal .modal-buttons button,
+    #confirmModal .modal-buttons button {
       min-width: 100px;
       padding: 8px 12px;
       border: none;
@@ -448,30 +452,35 @@
       font-size: 14px;
     }
 
-    #shareModal .modal-buttons button:hover {
+    #shareModal .modal-buttons button:hover,
+    #confirmModal .modal-buttons button:hover {
       opacity: 0.9;
     }
 
-    #shareModal .modal-buttons button:not(.primary) {
+    #shareModal .modal-buttons button:not(.primary),
+    #confirmModal .modal-buttons button:not(.primary) {
       background-color: #f0f0f0;
       color: #333;
     }
 
-    #shareModal .modal-buttons button:not(.primary):hover {
+    #shareModal .modal-buttons button:not(.primary):hover,
+    #confirmModal .modal-buttons button:not(.primary):hover {
       background-color: #e5e5e5;
     }
 
-    #shareModal .modal-buttons button.primary {
+    #shareModal .modal-buttons button.primary,
+    #confirmModal .modal-buttons button.primary {
       background-color: #007bff;
       color: white;
       font-weight: 500;
     }
 
-    #shareModal .modal-buttons button.primary:hover {
+    #shareModal .modal-buttons button.primary:hover,
+    #confirmModal .modal-buttons button.primary:hover {
       background-color: #0069d9;
     }
 
-    #shareModal .modal-overlay {
+    .modal-overlay {
       position: fixed;
       top: 0;
       left: 0;
@@ -481,6 +490,21 @@
       backdrop-filter: blur(2px);
       z-index: 29999;
       display: none;
+    }
+
+    /* ===== 確認モーダル ===== */
+    /* 共有モーダルの上にも重ねられるよう、オーバーレイごと前面に出す */
+    #confirmModal {
+      width: 360px;
+      z-index: 30002;
+    }
+
+    #confirmModal p {
+      white-space: pre-line;
+    }
+
+    #confirmModalOverlay {
+      z-index: 30001;
     }
 
     #shareBtn {
